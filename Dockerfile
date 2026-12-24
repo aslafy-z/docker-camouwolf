@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && unzip -q /tmp/browser.zip -d /tmp -x '*/fonts/M/*' '*/fonts/MW/*' '*/fonts/W/*' '*__Koz*Pr6N*' '*__MyriadPro*' '*__consola*' \
   && mv "/tmp/camouwolf-${CAMOUWOLF_VERSION}" /camouwolf
 
-FROM python:3.13-slim-trixie
+FROM python:3.15-slim-trixie
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     fontconfig libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \
