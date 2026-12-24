@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser</title>
+<style>
+  body { margin: 0; background: #14161c; color: #eceef3; font: 15px/1.4 system-ui, sans-serif; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; }
+  .bar form { display: flex; gap: 6px; flex: 1 1 260px; }
+  button, input { font: inherit; color: inherit; background: #262a35; border: 1px solid #3a4050; border-radius: 6px; padding: 7px 11px; }
+  button { cursor: pointer; }
+  button:hover { background: #323847; }
+  input { flex: 1; min-width: 0; }
+  #tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 0; }
+  #tabs span { display: flex; flex: 0 1 220px; min-width: 90px; }
+  #tabs .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; border-radius: 6px 0 0 6px; }
+  #tabs .name[aria-pressed=true] { background: #eceef3; color: #14161c; }
+  #tabs .close { border-left: 0; border-radius: 0 6px 6px 0; }
+  #said { margin: 0; padding: 0 8px; }
+  canvas { display: block; max-width: 100%; max-height: max(320px, calc(100dvh - 150px)); margin: auto; touch-action: pinch-zoom; background: #000; }
+  :focus-visible { outline: 2px solid #8fb4ff; outline-offset: 1px; }
+</style>
+<div class="bar" id="tabs" role="group" aria-label="Tabs"></div>
+<div class="bar">
+  <button id="back" aria-label="Back">←</button>
+  <button id="forward" aria-label="Forward">→</button>
+  <button id="reload" aria-label="Reload">⟳</button>
+  <form id="go"><input aria-label="Address" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></form>
+  <button id="inspect" title="Opens the DevTools. A page can tell that they are open.">Inspect</button>
+</div>
+<div class="bar">
+  <form id="write"><input aria-label="Text to write in the page" placeholder="Write or paste here, for the field that has the focus" autocomplete="off" enterkeyhint="send"><button>Send</button></form>
+</div>
+<p id="said" role="status"></p>
+<canvas tabindex="0" width="1280" height="720" aria-label="Screen of the browser"></canvas>
+<script type="module">
+const $ = (q) => document.querySelector(q);
+const canvas = $("canvas"), pen = canvas.getContext("2d"), address = $("#go input");
+const host = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
+let socket, tab, last = 0, size = [1280, 720], waiting = new Map(), names = "";
+
+function send(method, params) {
+  if (socket?.readyState !== 1) return Promise.resolve();
+  const id = ++last;
+  socket.send(JSON.stringify({id, method, params}));
+  return new Promise((done) => waiting.set(id, done));
+}
+
+function open(id) {
+  tab = id;
+  names = "";
+  waiting.clear();
+  socket?.close();
+  const s = socket = new WebSocket(`${host}/devtools/page/${id}`);
+  // Nothing here turns on the Runtime domain, which a page can notice.
+  s.onopen = () => { send("Page.bringToFront"); send("Page.startScreencast", {format: "jpeg", quality: 75}); };
+  s.onmessage = async ({data}) => {
+    const msg = JSON.parse(data);
+    if (msg.id) { waiting.get(msg.id)?.(msg.result); waiting.delete(msg.id); return; }
+    if (msg.method !== "Page.screencastFrame") return;
+    const {data: jpeg, sessionId, metadata} = msg.params;
+    // The next one waits for this. A page that moves would send 60 a second.
+    setTimeout(() => s === socket && send("Page.screencastFrameAck", {sessionId}), 60);
+    const picture = new Image();
+    picture.src = `data:image/jpeg;base64,${jpeg}`;
+    await picture.decode();
+    if (s !== socket) return;
+    $("#said").textContent = "";
+    size = [metadata.deviceWidth, metadata.deviceHeight];
+    if (canvas.width !== picture.width || canvas.height !== picture.height) [canvas.width, canvas.height] = [picture.width, picture.height];
+    pen.drawImage(picture, 0, 0);
+  };
+  s.onclose = () => { if (s === socket) { tab = null; $("#said").textContent = "Disconnected, trying again…"; } };
+  refresh();
+}
+
+async function refresh() {
+  let pages;
+  try {
+    pages = (await (await fetch("/json/list")).json()).filter((t) => t.type === "page" && !t.url.startsWith("chrome://"));
+  } catch {
+    $("#said").textContent = "The browser does not answer, trying again…";
+    return;
+  }
+  // The browser lists the last used first, which would move them around.
+  pages.sort((a, b) => a.id.localeCompare(b.id));
+  if (!pages.some((t) => t.id === tab)) return pages.length ? open(pages.find((t) => t.url !== "about:blank")?.id ?? pages[0].id) : add();
+  const now = pages.find((t) => t.id === tab);
+  if (document.activeElement !== address) address.value = now.url;
+  const said = JSON.stringify(pages.map((t) => [t.id, t.title, t.url]));
+  if (said === names) return;
+  names = said;
+  const plus = Object.assign(document.createElement("button"), {textContent: "+", ariaLabel: "New tab", onclick: () => add()});
+  $("#tabs").replaceChildren(...pages.map((t) => {
+    const both = document.createElement("span"), title = t.title || t.url;
+    const name = Object.assign(document.createElement("button"), {className: "name", textContent: title, title: t.url, ariaPressed: String(t.id === tab), onclick: () => open(t.id)});
+    const close = Object.assign(document.createElement("button"), {className: "close", textContent: "×", ariaLabel: `Close ${title}`, onclick: async () => {
+      // The browser ends with its last tab.
+      if (pages.length === 1) await add();
+      await fetch(`/json/close/${t.id}`);
+      refresh();
+    }});
+    both.append(name, close);
+    return both;
+  }), plus);
+}
+
+async function add() {
+  open((await (await fetch("/json/new?about:blank", {method: "PUT"})).json()).id);
+  address.select();
+}
+
+const at = (e) => {
+  const box = canvas.getBoundingClientRect();
+  return {x: (e.clientX - box.left) * size[0] / box.width, y: (e.clientY - box.top) * size[1] / box.height};
+};
+const modifiers = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+const mouse = (type, e, more) => send("Input.dispatchMouseEvent", {type, ...at(e), modifiers: modifiers(e), ...more});
+const buttons = ["left", "middle", "right"];
+
+// A finger that moves scrolls, one that does not clicks.
+let finger, clicks = {count: 0, time: 0};
+canvas.onpointerdown = (e) => {
+  if (e.pointerType === "touch") return void (finger = {x: e.clientX, y: e.clientY, moved: false});
+  canvas.setPointerCapture(e.pointerId);
+  clicks = {count: e.timeStamp - clicks.time < 400 ? clicks.count + 1 : 1, time: e.timeStamp};
+  mouse("mousePressed", e, {button: buttons[e.button], buttons: e.buttons, clickCount: clicks.count});
+};
+canvas.onpointermove = (e) => {
+  if (e.pointerType !== "touch") return void mouse("mouseMoved", e, {button: e.buttons & 1 ? "left" : "none", buttons: e.buttons});
+  if (!finger || !finger.moved && Math.hypot(e.clientX - finger.x, e.clientY - finger.y) < 8) return;
+  mouse("mouseWheel", e, {deltaX: finger.x - e.clientX, deltaY: finger.y - e.clientY});
+  finger = {x: e.clientX, y: e.clientY, moved: true};
+};
+canvas.onpointerup = (e) => {
+  if (e.pointerType !== "touch") return void mouse("mouseReleased", e, {button: buttons[e.button], buttons: e.buttons, clickCount: clicks.count});
+  if (finger && !finger.moved) {
+    mouse("mouseMoved", e);
+    mouse("mousePressed", e, {button: "left", buttons: 1, clickCount: 1});
+    mouse("mouseReleased", e, {button: "left", buttons: 0, clickCount: 1});
+  }
+  finger = null;
+};
+canvas.onpointercancel = () => { finger = null; };
+canvas.oncontextmenu = (e) => e.preventDefault();
+canvas.addEventListener("wheel", (e) => { e.preventDefault(); mouse("mouseWheel", e, {deltaX: e.deltaX, deltaY: e.deltaY}); }, {passive: false});
+
+// These work in a page only as commands of its editor.
+const commands = {a: "selectAll", z: "undo", y: "redo"};
+canvas.onkeydown = canvas.onkeyup = (e) => {
+  const ctrl = e.ctrlKey || e.metaKey, down = e.type === "keydown";
+  // Those stay with this page: paste comes back below.
+  if (e.isComposing || ctrl && !(e.key in commands)) return;
+  e.preventDefault();
+  const text = ctrl ? "" : e.key === "Enter" ? "\r" : e.key.length === 1 ? e.key : "";
+  send("Input.dispatchKeyEvent", {
+    type: down ? text ? "keyDown" : "rawKeyDown" : "keyUp", key: e.key, code: e.code, location: e.location, autoRepeat: e.repeat,
+    windowsVirtualKeyCode: e.keyCode, modifiers: e.getModifierState("AltGraph") ? 0 : modifiers(e),
+    ...down && text && {text}, ...down && ctrl && {commands: [commands[e.key]]},
+  });
+};
+const write = (text) => text && send("Input.insertText", {text});
+document.onpaste = (e) => { if (document.activeElement === canvas) write(e.clipboardData.getData("text")); };
+$("#write").onsubmit = (e) => {
+  e.preventDefault();
+  const field = $("#write input");
+  write(field.value);
+  field.value = "";
+};
+
+$("#go").onsubmit = async (e) => {
+  e.preventDefault();
+  const url = address.value.trim();
+  address.blur();
+  await send("Page.navigate", {url: /^[a-z][a-z0-9+.-]*:/i.test(url) && !/^[^/]+:\d+(\/|$)/.test(url) ? url : `https://${url}`});
+  refresh();
+};
+async function history(step) {
+  const {currentIndex, entries} = await send("Page.getNavigationHistory") ?? {entries: []};
+  const entry = entries[currentIndex + step];
+  if (entry) send("Page.navigateToHistoryEntry", {entryId: entry.id});
+}
+$("#back").onclick = () => history(-1);
+$("#forward").onclick = () => history(1);
+$("#reload").onclick = () => send("Page.reload");
+$("#inspect").onclick = () => window.open(`/devtools/inspector.html?${host.split(":")[0]}=${location.host}/devtools/page/${tab}`, "_blank", "noopener");
+refresh();
+setInterval(refresh, 1500);
+</script>

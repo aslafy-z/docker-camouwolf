@@ -1,0 +1,26 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "automerge": true,
+  "platformAutomerge": false,
+  "customDatasources": {
+    "camouwolf": {
+      "description": "Versions of Camouwolf, with the checksum of the file for Linux on amd64",
+      "defaultRegistryUrlTemplate": "https://api.github.com/repos/CamouBrowser/camouwolf/releases?per_page=50",
+      "transformTemplates": [
+        "{\"releases\": [$[$count(assets[name ~> /^camouwolf-.*-lin\\.x86_64\\.zip$/ and $exists(digest)]) = 1].{\"version\": $substringAfter(tag_name, \"v\"), \"releaseTimestamp\": published_at, \"digest\": $substringAfter(assets[name ~> /^camouwolf-.*-lin\\.x86_64\\.zip$/].digest, \"sha256:\")}]}"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ARG CAMOUWOLF_VERSION=(?<currentValue>\\S+)\\nARG CAMOUWOLF_SHA256=(?<currentDigest>[0-9a-f]{64})"],
+      "depNameTemplate": "CamouBrowser/camouwolf",
+      "packageNameTemplate": "CamouBrowser/camouwolf",
+      "datasourceTemplate": "custom.camouwolf",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-(?<revision>\\d+)$"
+    }
+  ]
+}
